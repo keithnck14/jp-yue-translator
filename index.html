@@ -80,9 +80,12 @@ dialog textarea{width:100%;font:inherit;font-size:16px;min-height:84px;border:1p
       <option value="food">🍜 餐廳／食物</option>
       <option value="business">💼 商務／供應商</option>
       <option value="travel">🚃 交通／酒店</option>
+      <option value="car">🚗 買車／汽車</option>
       <option value="medical">🏥 醫療／藥房</option>
       <option value="casual">💬 朋友傾偈</option>
+      <option value="__custom">✏️ 自己輸入…</option>
     </select>
+    <input id="topicIn" hidden placeholder="例如：買車 / 醫療" enterkeyhint="done" style="font:inherit;font-size:16px;height:38px;border-radius:19px;border:1px solid currentColor;background:transparent;color:inherit;padding:0 12px;width:12em">
     <button type="button" id="setBtn">設定</button>
     <div class="note" id="note">撳咪講，講完停 3 秒或者再撳一下咪就會翻譯（設定入面可以改）。</div>
   </div>
@@ -195,6 +198,7 @@ const TOPICS = {
   shopping: 'Shopping and proxy buying (代購) in Japan: products, brands, sizes, colours, stock, prices, tax-free, discounts, payment, shipping and receipts. Use the usual shop terms on both sides (e.g. 在庫, 免税, 取り置き, 送料; 有冇貨, 退稅, 留貨, 運費).',
   food: 'Restaurant and food: ordering, menu items, ingredients, allergies, portions, recommendations, the bill. Keep dish names recognisable (give the Japanese dish name when translating into Cantonese if it helps).',
   business: 'Business talk with a supplier or partner: orders, quantities, wholesale prices, invoices, delivery dates, contracts. Use polite business Japanese (丁寧語/謙譲語) and clear Cantonese.',
+  car: 'Buying a car: models, grades, specs, mileage, condition, accident history, price, trade-in, loans, insurance, 車検 and registration, delivery. Use the usual car-dealer terms on both sides.',
   travel: 'Travel: trains, taxis, directions, hotels, check-in, luggage, tickets and times.',
   medical: 'Medical or pharmacy: symptoms, medicine names, dosage, allergies. Be exact and do not soften or add anything.',
   casual: 'Casual chat between friends: use casual Japanese (タメ口) and relaxed Cantonese.'
@@ -205,7 +209,8 @@ function buildPrompt(from, text) {
   const task = from === 'jp'
     ? 'Translate the Japanese below into natural spoken Hong Kong Cantonese, written in Traditional Chinese characters with colloquial Cantonese words (係、唔、咗、嘅、喺、佢、乜嘢 etc.), not Standard Written Chinese and not Mandarin.'
     : 'Translate the Hong Kong Cantonese below into natural, polite spoken Japanese (です/ます form unless the speaker is clearly casual).';
-  const topic = TOPICS[$('topic').value] || '';
+  const tv = $('topic').value;
+  const topic = tv.startsWith('c:') ? 'The conversation is about: ' + tv.slice(2) + '. Use the usual vocabulary of that field on both sides.' : (TOPICS[tv] || '');
   const extra = store.get('jphk-note', '').trim();
   return `You are a live interpreter between a Japanese speaker and a Hong Kong Cantonese speaker talking face to face.
 ${task}
@@ -410,8 +415,33 @@ $('setForm').onsubmit = () => {
   note(store.get('jphk-key', '') ? '設定已儲存，可以開始講。' : '未有 API key，翻譯唔到。');
 };
 $('setBtn').onclick = openSettings;
+// custom topics typed by the user, kept as extra options
+let customs = []; try { customs = JSON.parse(store.get('jphk-customs', '[]')); } catch (e) {}
+function addCustomOptions() {
+  [...$('topic').options].filter(o => o.value.startsWith('c:')).forEach(o => o.remove());
+  const before = $('topic').querySelector('option[value="__custom"]');
+  for (const c of customs) { const o = document.createElement('option'); o.value = 'c:' + c; o.textContent = '✏️ ' + c; $('topic').insertBefore(o, before); }
+}
+addCustomOptions();
 $('topic').value = store.get('jphk-topic', 'general');
-$('topic').onchange = e => store.set('jphk-topic', e.target.value);
+if (!$('topic').value) $('topic').value = 'general';
+let lastTopic = $('topic').value;
+$('topic').onchange = e => {
+  if (e.target.value === '__custom') { $('topicIn').hidden = false; $('topicIn').value = ''; $('topicIn').focus(); return; }
+  lastTopic = e.target.value; store.set('jphk-topic', lastTopic); $('topicIn').hidden = true;
+};
+function saveCustom() {
+  const t = $('topicIn').value.trim();
+  $('topicIn').hidden = true;
+  if (!t) { $('topic').value = lastTopic; return; }
+  customs = [t, ...customs.filter(c => c !== t)].slice(0, 6);
+  store.set('jphk-customs', JSON.stringify(customs));
+  addCustomOptions();
+  $('topic').value = 'c:' + t; lastTopic = $('topic').value; store.set('jphk-topic', lastTopic);
+  note('主題：' + t);
+}
+$('topicIn').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('topicIn').blur(); } };
+$('topicIn').onblur = saveCustom;
 $('testJp').onclick = () => { unlockAudio(); speak('こんにちは。翻訳アプリのテストです。', 'jp'); $('voiceInfo').textContent = voiceInfo(); };
 $('testHk').onclick = () => { unlockAudio(); speak('你好，呢個係翻譯App嘅試聲。', 'hk'); $('voiceInfo').textContent = voiceInfo(); };
 
