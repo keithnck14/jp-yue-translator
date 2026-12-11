@@ -124,6 +124,18 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch(e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch(e) {} }
 };
+// keep the key in IndexedDB too: iPhone can clear localStorage of home-screen apps
+const idb = (mode, fn) => new Promise(res => {
+  try {
+    const r = indexedDB.open('jphk', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => { try { const tx = r.result.transaction('kv', mode); const q = fn(tx.objectStore('kv')); tx.oncomplete = () => res(q && q.result); tx.onerror = () => res(null); } catch (e) { res(null); } };
+    r.onerror = () => res(null);
+  } catch (e) { res(null); }
+});
+const idbSet = (k, v) => idb('readwrite', st => st.put(v, k));
+const idbGet = k => idb('readonly', st => st.get(k));
+try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 let history = [];
 try { history = JSON.parse(store.get('jphk-log', '[]')); } catch(e) {}
 let active = null, rec = null, translating = false, unlocked = false;
@@ -327,6 +339,7 @@ $('setForm').onsubmit = () => {
   store.set('jphk-key', $('key').value.trim());
   store.set('jphk-model', $('model').value);
   store.set('jphk-silence', $('silence').value);
+  idbSet('jphk-key', $('key').value.trim());
   note(store.get('jphk-key', '') ? '設定已儲存，可以開始講。' : '未有 API key，翻譯唔到。');
 };
 $('setBtn').onclick = openSettings;
@@ -341,7 +354,12 @@ $('flat').onchange = e => { $('app').classList.toggle('flat', e.target.checked);
 if (store.get('jphk-flat', '')) { $('flat').checked = true; $('app').classList.add('flat'); }
 if (!SR) note('呢個瀏覽器冇語音識別，請用 iPhone Safari 開。');
 render();
-if (!store.get('jphk-key', '')) setTimeout(openSettings, 300);
+(async () => {
+  let k = store.get('jphk-key', '');
+  if (!k) { k = await idbGet('jphk-key'); if (k) store.set('jphk-key', k); }
+  else idbSet('jphk-key', k);
+  if (!k) openSettings();
+})();
 }
 </script>
 </body>
