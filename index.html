@@ -26,6 +26,9 @@ body{margin:0;background:var(--seam);color:var(--ink);font:16px/1.5 "Noto Sans H
 .msg{max-width:92%}
 .msg .t{font-size:clamp(22px,5.6vw,32px);line-height:1.3;font-weight:700;overflow-wrap:anywhere}
 .msg .o{font-size:14px;color:var(--soft);margin-top:2px;overflow-wrap:anywhere}
+.ja{font-size:17px;color:var(--ink);line-height:2}
+.ja rt{font-size:.6em;color:#ffe14d}
+.en{font-size:14px;color:var(--soft);margin-top:2px;overflow-wrap:anywhere}
 .msg.mine{align-self:flex-end;text-align:end;opacity:.8}
 .msg.mine .t{font-size:18px;font-weight:400}
 .msg.old .t{font-size:18px}
@@ -144,6 +147,7 @@ dialog textarea{width:100%;font:inherit;font-size:16px;min-height:84px;border:1p
       <button type="button" id="testHk" style="background:#eee;color:#111">🔊 廣東話</button>
     </div>
     <small id="voiceInfo"></small>
+    <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" id="extras" style="width:22px;height:22px;margin:0"> 廣東話嗰邊：日文加五十音，我講嘅句加英文對照</label>
     <label for="ctxNote">補充資料（可以唔填）</label>
     <textarea id="ctxNote" placeholder="例如：我係做日本代購嘅，常見品牌 / 產品名 / 店名 / 人名…"></textarea>
     <small>寫低嘅嘢每次翻譯都會參考，令名稱同用字更準。</small>
@@ -192,23 +196,64 @@ function render() {
       d.className = 'msg' + (mine ? ' mine' : '') + (i < history.length - 1 && !mine ? ' old' : '');
       const t = document.createElement('div'); t.className = 't';
       const o = document.createElement('div'); o.className = 'o';
+      const extra = [];
       if (mine) {
-        t.textContent = m.src; o.textContent = m.out ? '→ ' + m.out : '';
+        t.textContent = m.src; o.textContent = m.out ? '→ ' : '';
+        // on the Cantonese side, Japanese gets kana readings and an English check
+        if (m.out) o.append(side === 'hk' ? jaNode(m.out, m.ruby) : m.out);
         if (m.done) o.append(' ', editBtn(side, () => openEdit(d, m, 'src', side)));
+        if (side === 'hk' && m.done && m.en) { const e = document.createElement('div'); e.className = 'en'; e.textContent = 'EN: ' + m.en; extra.push(e); }
       }
       else {
         t.textContent = m.out || '…'; if (!m.done) t.classList.add('pend');
-        o.textContent = m.src;
+        o.textContent = '';
+        o.append(side === 'hk' ? jaNode(m.src, m.ruby) : m.src);
         if (m.done && m.out) {
           const b = document.createElement('button'); b.className = 'spk'; b.type = 'button';
           b.textContent = SIDES[side].play; b.onclick = () => speak(m.out, side);
           o.append(' ', b, ' ', editBtn(side, () => openEdit(d, m, 'out', side)));
         }
       }
-      d.append(t, o); log.append(d);
+      d.append(t, o, ...extra); log.append(d);
     });
     log.scrollTop = log.scrollHeight;
   }
+}
+// --- kana readings over kanji, and an English check of the Japanese ---
+// readings come back marked as [漢字|かんじ]; only used if the plain text still matches
+const RUBY_RE = /\[([^\[\]|]+)\|([^\[\]|]+)\]/g;
+const plainOf = r => r.replace(RUBY_RE, '$1');
+const same = (a, b) => a.replace(/\s/g, '') === b.replace(/\s/g, '');
+function jaNode(text, ruby) {
+  const span = document.createElement('span'); span.className = 'ja'; span.lang = 'ja';
+  if (!ruby || !same(plainOf(ruby), text)) { span.textContent = text; return span; }
+  let last = 0;
+  for (const mm of ruby.matchAll(RUBY_RE)) {
+    span.append(ruby.slice(last, mm.index));
+    const r = document.createElement('ruby'); const rt = document.createElement('rt');
+    r.append(mm[1]); rt.textContent = mm[2]; r.append(rt); span.append(r);
+    last = mm.index + mm[0].length;
+  }
+  span.append(ruby.slice(last));
+  return span;
+}
+async function enrich(m) {
+  if (store.get('jphk-extras', '1') !== '1') return;
+  const ja = m.from === 'hk' ? m.out : m.src;
+  const wantEn = m.from === 'hk';
+  const kanji = /[一-鿿]/.test(ja);
+  if (!ja || (!kanji && !wantEn)) return;
+  const prompt = `Japanese text:\n${ja}\n\nTasks:\n1. "ruby": copy the Japanese text exactly, character for character, but write every word that contains kanji as [word|reading] with the reading in hiragana, e.g. [東京|とうきょう]に[行|い]きます. Change nothing else.` +
+    (wantEn ? `\n2. "en": translate the Japanese text into natural English, faithfully and literally enough that someone can check whether the Japanese says what was meant.` : '') +
+    `\nReply with only a JSON object: {"ruby": "..."${wantEn ? ', "en": "..."' : ''}}`;
+  try {
+    const raw = await callClaude(prompt, () => {}, {model: store.get('jphk-live-model', 'claude-haiku-5-5')});
+    const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+    if ((m.from === 'hk' ? m.out : m.src) !== ja) return;   // changed while we waited
+    if (typeof j.ruby === 'string' && same(plainOf(j.ruby), ja)) m.ruby = j.ruby;
+    if (wantEn && typeof j.en === 'string') m.en = j.en.trim();
+    save(); render();
+  } catch (e) { /* extras are best-effort */ }
 }
 // --- fix a line that came out wrong ---
 function editBtn(side, fn) {
@@ -229,17 +274,18 @@ function openEdit(box, m, field, side) {
   ok.onclick = () => {
     const v = ta.value.trim(); if (!v) return;
     if (field === 'src') retranslate(m, v);
-    else { m.out = v; save(); render(); }
+    else { m.out = v; m.ruby = ''; m.en = ''; save(); render(); enrich(m); }
   };
 }
 async function retranslate(m, src) {
   if (translating) { note('翻譯緊，等一陣再改'); return; }
   translating = true;
-  m.src = src; m.out = ''; m.done = false; render();
+  m.src = src; m.out = ''; m.ruby = ''; m.en = ''; m.done = false; render();
   try {
     m.out = await callClaude(buildPrompt(m.from, src), t => { m.out = t; render(); });
     m.done = true; save(); render();
     if ($('speak').checked) speak(m.out, SIDES[m.from].other);
+    enrich(m);
   } catch (e) {
     m.out = '（翻譯失敗：' + (e.message || e) + '）'; m.done = true; render();
   }
@@ -332,6 +378,7 @@ async function translate(from, text) {
     m.out = await callClaude(buildPrompt(from, text), t => { m.out = t; render(); });
     m.done = true; save(); render();
     if ($('speak').checked) speak(m.out, SIDES[from].other);
+    enrich(m);
   } catch (e) {
     m.out = '（翻譯失敗：' + (e.message || e) + '）'; m.done = true; render();
   }
@@ -545,6 +592,7 @@ function openSettings() {
   $('model').value = store.get('jphk-model', 'claude-opus-5-5');
   $('silence').value = silenceMs();
   $('liveModel').value = store.get('jphk-live-model', 'claude-haiku-5-5');
+  $('extras').checked = store.get('jphk-extras', '1') === '1';
   $('voiceInfo').textContent = voiceInfo();
   $('ctxNote').value = store.get('jphk-note', '');
   if ($('dlg').showModal && !$('dlg').open) $('dlg').showModal();
@@ -554,6 +602,7 @@ $('setForm').onsubmit = () => {
   store.set('jphk-model', $('model').value);
   store.set('jphk-silence', $('silence').value);
   store.set('jphk-live-model', $('liveModel').value);
+  store.set('jphk-extras', $('extras').checked ? '1' : '0');
   store.set('jphk-note', $('ctxNote').value);
   idbSet('jphk-key', $('key').value.trim());
   note(store.get('jphk-key', '') ? '設定已儲存，可以開始講。' : '未有 API key，翻譯唔到。');
