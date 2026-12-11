@@ -43,6 +43,8 @@ button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 @keyframes pulse{50%{box-shadow:0 0 0 12px rgba(255,255,255,.18)}}
 @media(prefers-reduced-motion:reduce){.mic.on{animation:none}}
 .live{min-height:1.5em;font-size:16px;color:#ffe14d;overflow-wrap:anywhere}
+.live.draft{font-size:clamp(20px,5vw,28px);font-weight:700;color:var(--ink);opacity:.75}
+.live.draft::before{content:attr(data-tag);display:block;font-size:12px;font-weight:400;color:#ffe14d}
 .seam{background:var(--seam);color:var(--seamInk);display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;justify-content:center;padding:6px 12px;font-size:14px}
 .seam button{background:transparent;border:1px solid currentColor;height:38px;border-radius:19px;font-size:14px}
 .seam label{display:flex;align-items:center;gap:6px;min-height:38px}
@@ -76,6 +78,7 @@ dialog textarea{width:100%;font:inherit;font-size:16px;min-height:84px;border:1p
   <div class="seam">
     <label><input type="checkbox" id="speak" checked> 自動讀出</label>
     <label><input type="checkbox" id="flat"> 唔反轉上半</label>
+    <label><input type="checkbox" id="liveMode"> 即時字幕</label>
     <button type="button" id="clear">清除</button>
     <select id="topic" aria-label="翻譯主題">
       <option value="general">主題：一般</option>
@@ -117,6 +120,12 @@ dialog textarea{width:100%;font:inherit;font-size:16px;min-height:84px;border:1p
       <option value="claude-opus-5-5">Claude Opus 5.5（最準）</option>
       <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
       <option value="claude-haiku-5-5">Claude Haiku 5.5（最快最平）</option>
+    </select>
+    <label for="liveModel">即時字幕用嘅模型（草稿，平啲快啲）</label>
+    <select id="liveModel">
+      <option value="claude-haiku-5-5">Claude Haiku 5.5（建議，最平最快）</option>
+      <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
+      <option value="claude-opus-5-5">Claude Opus 5.5（最準但最貴）</option>
     </select>
     <label for="silence">停頓幾耐先開始翻譯</label>
     <select id="silence">
@@ -225,7 +234,7 @@ Reply with ONLY the translation, no quotes, notes or romanization.
 Text: ${text}`;
 }
 
-async function callClaude(prompt, onText) {
+async function callClaude(prompt, onText, opt = {}) {
   const key = store.get('jphk-key', '');
   if (!key) { openSettings(); throw new Error('請先喺「設定」入 API key'); }
   const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -237,12 +246,13 @@ async function callClaude(prompt, onText) {
       'anthropic-dangerous-direct-browser-access': 'true'
     },
     body: JSON.stringify({
-      model: store.get('jphk-model', 'claude-opus-5-5'),
+      model: opt.model || store.get('jphk-model', 'claude-opus-5-5'),
       max_tokens: 2000,
       stream: true,
       output_config: {effort: 'low'},
       messages: [{role: 'user', content: prompt}]
-    })
+    }),
+    signal: opt.signal
   });
   if (!res.ok) {
     let msg = 'HTTP ' + res.status;
@@ -345,7 +355,36 @@ function voiceInfo() {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let base = '', sess = '', timer = null, restarts = 0;
 const silenceMs = () => store.get('jphk-silence', '3000');
-function stopMic(side) { $(side + 'Mic').innerHTML = MIC; $(side + 'Mic').classList.remove('on'); $(side + 'Cancel').hidden = true; $(side + 'Form').classList.remove('rec'); status(side); }
+// --- live captions: translate the unfinished sentence every ~1.2 s while recording ---
+let liveTimer = null, liveCtl = null, liveSrc = '';
+const liveOn = () => $('liveMode').checked && !!store.get('jphk-key', '');
+function stopLive(side) {
+  clearTimeout(liveTimer); liveTimer = null; liveSrc = '';
+  if (liveCtl) { liveCtl.abort(); liveCtl = null; }
+  const d = $(SIDES[side].other + 'Live'); d.textContent = ''; d.classList.remove('draft');
+}
+function scheduleLive(side) {
+  if (!liveOn() || liveTimer) return;
+  liveTimer = setTimeout(() => { liveTimer = null; runLive(side); }, 1200);
+}
+async function runLive(side) {
+  if (active !== side) return;
+  const text = (base + sess).trim();
+  if (!text || text === liveSrc) return;
+  liveSrc = text;
+  if (liveCtl) liveCtl.abort();
+  const ctl = liveCtl = new AbortController();
+  const d = $(SIDES[side].other + 'Live');
+  const prompt = buildPrompt(side, text).replace('Reply with ONLY', 'The speaker has NOT finished yet: translate only what is there so far and do not guess the rest.\nReply with ONLY');
+  try {
+    await callClaude(prompt, t => { if (liveCtl === ctl && active === side) { d.classList.add('draft'); d.dataset.tag = side === 'hk' ? '翻訳中（下書き）' : '翻譯緊（草稿）'; d.textContent = t; } },
+      {model: store.get('jphk-live-model', 'claude-haiku-5-5'), signal: ctl.signal});
+  } catch (e) { /* drafts are best-effort */ }
+  if (liveCtl === ctl) liveCtl = null;
+  // more speech arrived while this draft was running: catch up
+  if (active === side && (base + sess).trim() !== liveSrc) scheduleLive(side);
+}
+function stopMic(side) { stopLive(side); $(side + 'Mic').innerHTML = MIC; $(side + 'Mic').classList.remove('on'); $(side + 'Cancel').hidden = true; $(side + 'Form').classList.remove('rec'); status(side); }
 // throw away what was heard, without translating
 function cancelRec(side) {
   if (active !== side) return;
@@ -384,6 +423,7 @@ function startRec(side) {
     sess = t;
     $(side + 'Live').textContent = base + sess;
     armTimer(side);
+    scheduleLive(side);
   };
   rec.onerror = e => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { active = null; clearTimeout(timer); stopMic(side); note('冇咪權限：去 iPhone 設定 → Safari → 咪高峰 開返，再試。'); }
@@ -415,6 +455,7 @@ function openSettings() {
   $('key').value = store.get('jphk-key', '');
   $('model').value = store.get('jphk-model', 'claude-opus-5-5');
   $('silence').value = silenceMs();
+  $('liveModel').value = store.get('jphk-live-model', 'claude-haiku-5-5');
   $('voiceInfo').textContent = voiceInfo();
   $('ctxNote').value = store.get('jphk-note', '');
   if ($('dlg').showModal && !$('dlg').open) $('dlg').showModal();
@@ -423,6 +464,7 @@ $('setForm').onsubmit = () => {
   store.set('jphk-key', $('key').value.trim());
   store.set('jphk-model', $('model').value);
   store.set('jphk-silence', $('silence').value);
+  store.set('jphk-live-model', $('liveModel').value);
   store.set('jphk-note', $('ctxNote').value);
   idbSet('jphk-key', $('key').value.trim());
   note(store.get('jphk-key', '') ? '設定已儲存，可以開始講。' : '未有 API key，翻譯唔到。');
@@ -465,6 +507,8 @@ for (const side of ['jp','hk']) {
   $(side + 'Form').onsubmit = e => { e.preventDefault(); unlockAudio(); const i = $(side + 'In'); const v = i.value; i.value = ''; i.blur(); translate(side, v); };
 }
 $('clear').onclick = () => { history = []; save(); render(); };
+$('liveMode').checked = !!store.get('jphk-live', '');
+$('liveMode').onchange = e => { store.set('jphk-live', e.target.checked ? '1' : ''); if (e.target.checked && !store.get('jphk-key', '')) note('即時字幕要先喺設定入 API key'); };
 $('flat').onchange = e => { $('app').classList.toggle('flat', e.target.checked); store.set('jphk-flat', e.target.checked ? '1' : ''); };
 if (store.get('jphk-flat', '')) { $('flat').checked = true; $('app').classList.add('flat'); }
 if (!SR) note('呢個瀏覽器冇語音識別，請用 iPhone Safari 開。');
