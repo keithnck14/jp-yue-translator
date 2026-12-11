@@ -50,6 +50,9 @@ button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .seam label{display:flex;align-items:center;gap:6px;min-height:38px}
 .seam input{width:20px;height:20px}
 .note{font-size:13px;opacity:.75;text-align:center;width:100%}
+.edit{width:100%;font:inherit;font-size:18px;min-height:72px;border:0;border-radius:10px;padding:8px 10px;background:#fff;color:#111;display:block}
+.editbar{display:flex;gap:8px;margin-top:6px}
+.editbar button{flex:1;height:44px}
 .spk{background:transparent;min-width:40px;height:36px;padding:0 8px;font-size:14px}
 dialog{border:0;border-radius:16px;padding:20px;max-width:min(420px,92vw);background:#fff;color:#111;font-size:15px}
 dialog::backdrop{background:rgba(0,0,0,.5)}
@@ -189,20 +192,58 @@ function render() {
       d.className = 'msg' + (mine ? ' mine' : '') + (i < history.length - 1 && !mine ? ' old' : '');
       const t = document.createElement('div'); t.className = 't';
       const o = document.createElement('div'); o.className = 'o';
-      if (mine) { t.textContent = m.src; o.textContent = m.out ? '→ ' + m.out : ''; }
+      if (mine) {
+        t.textContent = m.src; o.textContent = m.out ? '→ ' + m.out : '';
+        if (m.done) o.append(' ', editBtn(side, () => openEdit(d, m, 'src', side)));
+      }
       else {
         t.textContent = m.out || '…'; if (!m.done) t.classList.add('pend');
         o.textContent = m.src;
         if (m.done && m.out) {
           const b = document.createElement('button'); b.className = 'spk'; b.type = 'button';
           b.textContent = SIDES[side].play; b.onclick = () => speak(m.out, side);
-          o.append(' ', b);
+          o.append(' ', b, ' ', editBtn(side, () => openEdit(d, m, 'out', side)));
         }
       }
       d.append(t, o); log.append(d);
     });
     log.scrollTop = log.scrollHeight;
   }
+}
+// --- fix a line that came out wrong ---
+function editBtn(side, fn) {
+  const b = document.createElement('button'); b.className = 'spk'; b.type = 'button';
+  b.textContent = side === 'jp' ? '✏️ 修正' : '✏️ 改'; b.onclick = fn; return b;
+}
+// field 'src': fix what was heard, then translate again; field 'out': fix the translation itself
+function openEdit(box, m, field, side) {
+  const jp = side === 'jp';
+  const ta = document.createElement('textarea'); ta.className = 'edit'; ta.value = m[field];
+  ta.lang = field === 'src' ? SIDES[m.from].lang : SIDES[SIDES[m.from].other].lang;
+  const ok = document.createElement('button'); ok.type = 'button';
+  ok.textContent = field === 'src' ? (jp ? '再翻訳' : '重新翻譯') : (jp ? '保存' : '儲存');
+  const no = document.createElement('button'); no.type = 'button'; no.textContent = jp ? 'やめる' : '取消';
+  const bar = document.createElement('div'); bar.className = 'editbar'; bar.append(ok, no);
+  box.replaceChildren(ta, bar); ta.focus();
+  no.onclick = render;
+  ok.onclick = () => {
+    const v = ta.value.trim(); if (!v) return;
+    if (field === 'src') retranslate(m, v);
+    else { m.out = v; save(); render(); }
+  };
+}
+async function retranslate(m, src) {
+  if (translating) { note('翻譯緊，等一陣再改'); return; }
+  translating = true;
+  m.src = src; m.out = ''; m.done = false; render();
+  try {
+    m.out = await callClaude(buildPrompt(m.from, src), t => { m.out = t; render(); });
+    m.done = true; save(); render();
+    if ($('speak').checked) speak(m.out, SIDES[m.from].other);
+  } catch (e) {
+    m.out = '（翻譯失敗：' + (e.message || e) + '）'; m.done = true; render();
+  }
+  translating = false;
 }
 const status = (side, txt) => { $(side + 'Status').textContent = txt || SIDES[side].idle; };
 const note = txt => { $('note').textContent = txt; };
