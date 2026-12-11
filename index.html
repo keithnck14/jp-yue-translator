@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="日粵翻譯">
+<meta name="theme-color" content="#1d2b6b">
+<title>日本語⇄廣東話 語音翻譯</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&family=Noto+Sans+HK:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--jp:#1d2b6b;--hk:#c8321f;--ink:#fff;--soft:rgba(255,255,255,.72);--card:rgba(255,255,255,.14);--seam:#f4f1ea;--seamInk:#1a1a1a}
+@media(prefers-color-scheme:dark){:root{--jp:#141c45;--hk:#8e2416;--seam:#0e0f14;--seamInk:#eee}}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--seam);color:var(--ink);font:16px/1.5 "Noto Sans HK","Noto Sans JP",system-ui,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent}
+.app{height:100dvh;display:grid;grid-template-rows:minmax(0,1fr) auto minmax(0,1fr)}
+.half{display:flex;flex-direction:column;padding:12px max(4vw,14px);gap:8px;overflow:hidden}
+.half.jp{background:var(--jp);transform:rotate(180deg);font-family:"Noto Sans JP",system-ui,sans-serif;padding-bottom:max(12px,env(safe-area-inset-top))}
+.app.flat .half.jp{transform:none;padding-top:max(12px,env(safe-area-inset-top));padding-bottom:12px}
+.half.hk{background:var(--hk);padding-bottom:max(12px,env(safe-area-inset-bottom))}
+.head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:14px;color:var(--soft)}
+.head b{color:var(--ink);font-size:16px}
+.big{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:4px;-webkit-overflow-scrolling:touch}
+.empty{margin:auto 0;color:var(--soft);font-size:17px}
+.msg{max-width:92%}
+.msg .t{font-size:clamp(22px,5.6vw,32px);line-height:1.3;font-weight:700;overflow-wrap:anywhere}
+.msg .o{font-size:14px;color:var(--soft);margin-top:2px;overflow-wrap:anywhere}
+.msg.mine{align-self:flex-end;text-align:end;opacity:.8}
+.msg.mine .t{font-size:18px;font-weight:400}
+.msg.old .t{font-size:18px}
+.pend{opacity:.6}
+.bar{display:flex;gap:8px;align-items:center}
+.bar input{flex:1;font:inherit;font-size:16px;padding:0 14px;height:48px;border-radius:24px;border:0;background:var(--card);color:var(--ink);outline:none}
+.bar input::placeholder{color:var(--soft)}
+button{font:inherit;cursor:pointer;border:0;color:inherit;background:var(--card);border-radius:24px;min-width:48px;height:48px;padding:0 14px}
+button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.mic{width:68px;height:68px;border-radius:50%;background:#fff;color:#111;display:grid;place-items:center;flex:none;padding:0}
+.mic svg{width:30px;height:30px}
+.mic.on{animation:pulse 1.2s infinite;background:#ffe14d}
+@keyframes pulse{50%{box-shadow:0 0 0 12px rgba(255,255,255,.18)}}
+@media(prefers-reduced-motion:reduce){.mic.on{animation:none}}
+.live{min-height:1.5em;font-size:16px;color:#ffe14d;overflow-wrap:anywhere}
+.seam{background:var(--seam);color:var(--seamInk);display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;justify-content:center;padding:6px 12px;font-size:14px}
+.seam button{background:transparent;border:1px solid currentColor;height:38px;border-radius:19px;font-size:14px}
+.seam label{display:flex;align-items:center;gap:6px;min-height:38px}
+.seam input{width:20px;height:20px}
+.note{font-size:13px;opacity:.75;text-align:center;width:100%}
+.spk{background:transparent;min-width:40px;height:36px;padding:0 8px;font-size:14px}
+dialog{border:0;border-radius:16px;padding:20px;max-width:min(420px,92vw);background:#fff;color:#111;font-size:15px}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+dialog h2{margin:0 0 8px;font-size:20px}
+dialog input,dialog select{width:100%;font:inherit;font-size:16px;height:46px;border:1px solid #bbb;border-radius:10px;padding:0 10px;margin:6px 0 12px;background:#fff;color:#111}
+dialog button{background:#1d2b6b;color:#fff;width:100%}
+dialog small{display:block;color:#555;margin-bottom:12px}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <section class="half jp">
+    <div class="head"><b>日本語</b><span id="jpStatus"></span></div>
+    <div class="big" id="jpLog"></div>
+    <div class="live" id="jpLive"></div>
+    <form class="bar" id="jpForm">
+      <button type="button" class="mic" id="jpMic" aria-label="日本語で話す"></button>
+      <input id="jpIn" placeholder="日本語で入力…" autocomplete="off" lang="ja">
+      <button type="submit">翻訳</button>
+    </form>
+  </section>
+
+  <div class="seam">
+    <label><input type="checkbox" id="speak" checked> 自動讀出</label>
+    <label><input type="checkbox" id="flat"> 唔反轉上半</label>
+    <button type="button" id="clear">清除</button>
+    <button type="button" id="setBtn">設定</button>
+    <div class="note" id="note">撳咪講，講完停一停就會自動翻譯同讀出。</div>
+  </div>
+
+  <section class="half hk">
+    <div class="head"><b>廣東話</b><span id="hkStatus"></span></div>
+    <div class="big" id="hkLog"></div>
+    <div class="live" id="hkLive"></div>
+    <form class="bar" id="hkForm">
+      <button type="button" class="mic" id="hkMic" aria-label="講廣東話"></button>
+      <input id="hkIn" placeholder="打廣東話…" autocomplete="off" lang="zh-HK">
+      <button type="submit">翻譯</button>
+    </form>
+  </section>
+</div>
+
+<dialog id="dlg">
+  <form method="dialog" id="setForm">
+    <h2>設定</h2>
+    <label for="key">Anthropic API key</label>
+    <input id="key" type="password" placeholder="sk-ant-..." autocomplete="off">
+    <small>只會存喺呢部手機嘅瀏覽器入面，直接傳去 Anthropic。喺 platform.claude.com 開 key。</small>
+    <label for="model">翻譯模型</label>
+    <select id="model">
+      <option value="claude-opus-5-5">Claude Opus 5.5（最準）</option>
+      <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
+      <option value="claude-haiku-5-5">Claude Haiku 5.5（最快最平）</option>
+    </select>
+    <button value="save">儲存</button>
+  </form>
+</dialog>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const MIC = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-2.1A7 7 0 0 0 19 12z"/></svg>';
+const STOP = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+const SIDES = {
+  jp: {other:'hk', lang:'ja-JP', listen:'聞いています…', idle:'マイクを押して話す', busy:'翻訳中…', empty:'ここに広東語の翻訳が表示されます。', play:'🔊 再生'},
+  hk: {other:'jp', lang:'zh-HK', listen:'聽緊…', idle:'撳咪講嘢', busy:'翻譯緊…', empty:'日文翻譯會喺度顯示。', play:'🔊 讀出'}
+};
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch(e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch(e) {} }
+};
+let history = [];
+try { history = JSON.parse(store.get('jphk-log', '[]')); } catch(e) {}
+let active = null, rec = null, finalText = '', translating = false, unlocked = false;
+const save = () => store.set('jphk-log', JSON.stringify(history.slice(-60)));
+
+function render() {
+  for (const side of ['jp','hk']) {
+    const log = $(side + 'Log');
+    log.textContent = '';
+    if (!history.length) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = SIDES[side].empty; log.append(e); continue; }
+    history.forEach((m, i) => {
+      const mine = m.from === side;
+      const d = document.createElement('div');
+      d.className = 'msg' + (mine ? ' mine' : '') + (i < history.length - 1 && !mine ? ' old' : '');
+      const t = document.createElement('div'); t.className = 't';
+      const o = document.createElement('div'); o.className = 'o';
+      if (mine) { t.textContent = m.src; o.textContent = m.out ? '→ ' + m.out : ''; }
+      else {
+        t.textContent = m.out || '…'; if (!m.done) t.classList.add('pend');
+        o.textContent = m.src;
+        if (m.done && m.out) {
+          const b = document.createElement('button'); b.className = 'spk'; b.type = 'button';
+          b.textContent = SIDES[side].play; b.onclick = () => speak(m.out, side);
+          o.append(' ', b);
+        }
+      }
+      d.append(t, o); log.append(d);
+    });
+    log.scrollTop = log.scrollHeight;
+  }
+}
+const status = (side, txt) => { $(side + 'Status').textContent = txt || SIDES[side].idle; };
+const note = txt => { $('note').textContent = txt; };
+
+function buildPrompt(from, text) {
+  const ctx = history.filter(m => m.done && m.out).slice(-6)
+    .map(m => (m.from === 'jp' ? 'JA' : 'YUE') + ': ' + m.src + ' => ' + m.out).join('\n');
+  const task = from === 'jp'
+    ? 'Translate the Japanese below into natural spoken Hong Kong Cantonese, written in Traditional Chinese characters with colloquial Cantonese words (係、唔、咗、嘅、喺、佢、乜嘢 etc.), not Standard Written Chinese and not Mandarin.'
+    : 'Translate the Hong Kong Cantonese below into natural, polite spoken Japanese (です/ます form unless the speaker is clearly casual).';
+  return `You are a live interpreter between a Japanese speaker and a Hong Kong Cantonese speaker talking face to face.
+${task}
+The text came from phone speech recognition, so it may have wrong homophones, missing punctuation, or Mandarin-style characters; infer what the speaker meant. Keep names, numbers, prices and places exact.
+${ctx ? 'Recent conversation for context:\n' + ctx + '\n' : ''}
+Reply with ONLY the translation, no quotes, notes or romanization.
+
+Text: ${text}`;
+}
+
+async function callClaude(prompt, onText) {
+  const key = store.get('jphk-key', '');
+  if (!key) { openSettings(); throw new Error('請先喺「設定」入 API key'); }
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-api-key': key,
+      'anthropic-version': '2026-10-21',
+      'anthropic-dangerous-direct-browser-access': 'true'
+    },
+    body: JSON.stringify({
+      model: store.get('jphk-model', 'claude-opus-5-5'),
+      max_tokens: 2000,
+      stream: true,
+      output_config: {effort: 'low'},
+      messages: [{role: 'user', content: prompt}]
+    })
+  });
+  if (!res.ok) {
+    let msg = 'HTTP ' + res.status;
+    try { const j = await res.json(); msg = (j.error && j.error.message) || msg; } catch(e) {}
+    if (res.status === 401) msg = 'API key 唔啱，請喺「設定」再入過';
+    throw new Error(msg);
+  }
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = '', out = '', stop = '';
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, {stream: true});
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      let ev; try { ev = JSON.parse(line.slice(5)); } catch(e) { continue; }
+      if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') { out += ev.delta.text; onText(out); }
+      else if (ev.type === 'message_delta' && ev.delta && ev.delta.stop_reason) stop = ev.delta.stop_reason;
+      else if (ev.type === 'error') throw new Error((ev.error && ev.error.message) || 'stream error');
+    }
+  }
+  if (stop === 'refusal' && !out) throw new Error('AI 拒絕翻譯呢句');
+  return out.trim();
+}
+
+async function translate(from, text) {
+  text = (text || '').trim();
+  if (!text || translating) return;
+  translating = true;
+  const m = {from, src: text, out: '', done: false};
+  history.push(m); render(); status(from, SIDES[from].busy);
+  try {
+    m.out = await callClaude(buildPrompt(from, text), t => { m.out = t; render(); });
+    m.done = true; save(); render();
+    if ($('speak').checked) speak(m.out, SIDES[from].other);
+  } catch (e) {
+    m.out = '（翻譯失敗：' + (e.message || e) + '）'; m.done = true; render();
+  }
+  translating = false; status(from);
+}
+
+// --- speech out ---
+let voices = [];
+const loadVoices = () => { voices = window.speechSynthesis ? speechSynthesis.getVoices() : []; };
+if (window.speechSynthesis) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+function pickVoice(side) {
+  const want = side === 'jp' ? [/^ja/i] : [/^zh[-_]HK/i, /^yue/i, /cantonese|粵|粤/i];
+  for (const re of want) { const v = voices.find(v => re.test(v.lang) || re.test(v.name)); if (v) return v; }
+  return null;
+}
+function speak(text, side) {
+  if (!window.speechSynthesis || !text) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  const v = pickVoice(side);
+  u.lang = v ? v.lang : SIDES[side].lang;
+  if (v) u.voice = v;
+  speechSynthesis.speak(u);
+}
+function unlockAudio() {
+  if (unlocked || !window.speechSynthesis) return;
+  unlocked = true;
+  const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u);
+}
+
+// --- speech in ---
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+function stopMic(side) { $(side + 'Mic').innerHTML = MIC; $(side + 'Mic').classList.remove('on'); status(side); }
+function toggleMic(side) {
+  unlockAudio();
+  if (!SR) { note('呢個瀏覽器冇語音識別，請用 iPhone Safari 開，或者打字。'); return; }
+  if (active === side) { rec && rec.stop(); return; }
+  if (active) { rec && rec.abort(); }
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  rec = new SR();
+  rec.lang = SIDES[side].lang;
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.maxAlternatives = 1;
+  active = side; finalText = '';
+  $(side + 'Mic').innerHTML = STOP; $(side + 'Mic').classList.add('on'); status(side, SIDES[side].listen);
+  let interim = '';
+  rec.onresult = e => {
+    interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
+    }
+    $(side + 'Live').textContent = finalText + interim;
+  };
+  rec.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') note('冇咪權限：去 iPhone 設定 → Safari → 咪高峰 開返，再試。');
+    else if (e.error === 'no-speech') note('聽唔到聲，再撳一次試吓。');
+    else if (e.error !== 'aborted') note('語音識別出錯：' + e.error);
+  };
+  rec.onend = () => {
+    const text = (finalText || interim).trim();
+    if (active === side) active = null;
+    stopMic(side); $(side + 'Live').textContent = '';
+    if (text) translate(side, text);
+  };
+  try { rec.start(); } catch (e) { active = null; stopMic(side); note('開唔到咪：' + e.message); }
+}
+
+// --- settings ---
+function openSettings() {
+  $('key').value = store.get('jphk-key', '');
+  $('model').value = store.get('jphk-model', 'claude-opus-5-5');
+  if ($('dlg').showModal && !$('dlg').open) $('dlg').showModal();
+}
+$('setForm').onsubmit = () => {
+  store.set('jphk-key', $('key').value.trim());
+  store.set('jphk-model', $('model').value);
+  note(store.get('jphk-key', '') ? '設定已儲存，可以開始講。' : '未有 API key，翻譯唔到。');
+};
+$('setBtn').onclick = openSettings;
+
+for (const side of ['jp','hk']) {
+  $(side + 'Mic').innerHTML = MIC; status(side);
+  $(side + 'Mic').onclick = () => toggleMic(side);
+  $(side + 'Form').onsubmit = e => { e.preventDefault(); unlockAudio(); const i = $(side + 'In'); const v = i.value; i.value = ''; i.blur(); translate(side, v); };
+}
+$('clear').onclick = () => { history = []; save(); render(); };
+$('flat').onchange = e => { $('app').classList.toggle('flat', e.target.checked); store.set('jphk-flat', e.target.checked ? '1' : ''); };
+if (store.get('jphk-flat', '')) { $('flat').checked = true; $('app').classList.add('flat'); }
+if (!SR) note('呢個瀏覽器冇語音識別，請用 iPhone Safari 開。');
+render();
+if (!store.get('jphk-key', '')) setTimeout(openSettings, 300);
+}
+</script>
+</body>
+</html>
