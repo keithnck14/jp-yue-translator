@@ -38,6 +38,8 @@ button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .mic{width:68px;height:68px;border-radius:50%;background:#fff;color:#111;display:grid;place-items:center;flex:none;padding:0}
 .mic svg{width:30px;height:30px}
 .mic.on{animation:pulse 1.2s infinite;background:#ffe14d}
+.cancel{flex:1;font-size:17px;font-weight:700}
+.bar.rec input,.bar.rec button[type=submit]{display:none}
 @keyframes pulse{50%{box-shadow:0 0 0 12px rgba(255,255,255,.18)}}
 @media(prefers-reduced-motion:reduce){.mic.on{animation:none}}
 .live{min-height:1.5em;font-size:16px;color:#ffe14d;overflow-wrap:anywhere}
@@ -65,6 +67,7 @@ dialog textarea{width:100%;font:inherit;font-size:16px;min-height:84px;border:1p
     <div class="live" id="jpLive"></div>
     <form class="bar" id="jpForm">
       <button type="button" class="mic" id="jpMic" aria-label="日本語で話す"></button>
+      <button type="button" class="cancel" id="jpCancel" hidden>✕ キャンセル</button>
       <input id="jpIn" placeholder="日本語で入力…" autocomplete="off" lang="ja">
       <button type="submit">翻訳</button>
     </form>
@@ -87,7 +90,7 @@ dialog textarea{width:100%;font:inherit;font-size:16px;min-height:84px;border:1p
     </select>
     <input id="topicIn" hidden placeholder="例如：買車 / 醫療" enterkeyhint="done" style="font:inherit;font-size:16px;height:38px;border-radius:19px;border:1px solid currentColor;background:transparent;color:inherit;padding:0 12px;width:12em">
     <button type="button" id="setBtn">設定</button>
-    <div class="note" id="note">撳咪講，講完停 3 秒或者再撳一下咪就會翻譯（設定入面可以改）。</div>
+    <div class="note" id="note">撳咪講，講完停 3 秒或者撳 ■ 就會翻譯；撳「✕ 取消」就唔翻譯。</div>
   </div>
 
   <section class="half hk">
@@ -96,6 +99,7 @@ dialog textarea{width:100%;font:inherit;font-size:16px;min-height:84px;border:1p
     <div class="live" id="hkLive"></div>
     <form class="bar" id="hkForm">
       <button type="button" class="mic" id="hkMic" aria-label="講廣東話"></button>
+      <button type="button" class="cancel" id="hkCancel" hidden>✕ 取消</button>
       <input id="hkIn" placeholder="打廣東話…" autocomplete="off" lang="zh-HK">
       <button type="submit">翻譯</button>
     </form>
@@ -341,7 +345,16 @@ function voiceInfo() {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let base = '', sess = '', timer = null, restarts = 0;
 const silenceMs = () => store.get('jphk-silence', '3000');
-function stopMic(side) { $(side + 'Mic').innerHTML = MIC; $(side + 'Mic').classList.remove('on'); status(side); }
+function stopMic(side) { $(side + 'Mic').innerHTML = MIC; $(side + 'Mic').classList.remove('on'); $(side + 'Cancel').hidden = true; $(side + 'Form').classList.remove('rec'); status(side); }
+// throw away what was heard, without translating
+function cancelRec(side) {
+  if (active !== side) return;
+  active = null; clearTimeout(timer); base = ''; sess = '';
+  try { rec && rec.abort(); } catch (e) {}
+  stopMic(side); $(side + 'Live').textContent = '';
+  session('playback');
+  note(side === 'jp' ? 'キャンセルしました' : '已取消，冇翻譯');
+}
 function finish(side) {
   if (active !== side) return;
   clearTimeout(timer);
@@ -393,7 +406,7 @@ function toggleMic(side) {
   if (window.speechSynthesis) speechSynthesis.cancel();
   active = side; base = ''; sess = ''; restarts = 0;
   session('play-and-record');
-  $(side + 'Mic').innerHTML = STOP; $(side + 'Mic').classList.add('on'); status(side, SIDES[side].listen);
+  $(side + 'Mic').innerHTML = STOP; $(side + 'Mic').classList.add('on'); $(side + 'Cancel').hidden = false; $(side + 'Form').classList.add('rec'); status(side, SIDES[side].listen);
   try { startRec(side); } catch (e) { active = null; stopMic(side); note('開唔到咪：' + e.message); }
 }
 
@@ -448,6 +461,7 @@ $('testHk').onclick = () => { unlockAudio(); speak('你好，呢個係翻譯App�
 for (const side of ['jp','hk']) {
   $(side + 'Mic').innerHTML = MIC; status(side);
   $(side + 'Mic').onclick = () => toggleMic(side);
+  $(side + 'Cancel').onclick = () => cancelRec(side);
   $(side + 'Form').onsubmit = e => { e.preventDefault(); unlockAudio(); const i = $(side + 'In'); const v = i.value; i.value = ''; i.blur(); translate(side, v); };
 }
 $('clear').onclick = () => { history = []; save(); render(); };
