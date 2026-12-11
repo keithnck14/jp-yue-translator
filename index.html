@@ -93,6 +93,7 @@ dialog textarea{width:100%;font:inherit;font-size:16px;min-height:84px;border:1p
     </select>
     <input id="topicIn" hidden placeholder="例如：買車 / 醫療" enterkeyhint="done" style="font:inherit;font-size:16px;height:38px;border-radius:19px;border:1px solid currentColor;background:transparent;color:inherit;padding:0 12px;width:12em">
     <button type="button" id="setBtn">設定</button>
+    <div class="note" id="diag" hidden></div>
     <div class="note" id="note">撳咪講，講完停 3 秒或者撳 ■ 就會翻譯；撳「✕ 取消」就唔翻譯。</div>
   </div>
 
@@ -355,32 +356,41 @@ function voiceInfo() {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let base = '', sess = '', timer = null, restarts = 0;
 const silenceMs = () => store.get('jphk-silence', '3000');
-// --- live captions: translate the unfinished sentence every ~1.2 s while recording ---
-let liveTimer = null, liveCtl = null, liveSrc = '';
+// --- live captions: translate the unfinished sentence while recording ---
+// one draft request at a time; never cut a request off mid-way (iPhone did not like that)
+let liveTimer = null, liveBusy = false, liveSrc = '', liveSeq = 0, liveRuns = 0, liveErr = '';
 const liveOn = () => $('liveMode').checked && !!store.get('jphk-key', '');
+// small status line so we can see what the mic and the drafts are doing
+const diagState = {mic: '', draft: ''};
+function diag(k, v) {
+  diagState[k] = v;
+  const el = $('diag'); if (!el) return;
+  el.hidden = !$('liveMode').checked;
+  el.textContent = '咪：' + (diagState.mic || '-') + '　草稿：' + (diagState.draft || '-');
+}
 function stopLive(side) {
-  clearTimeout(liveTimer); liveTimer = null; liveSrc = '';
-  if (liveCtl) { liveCtl.abort(); liveCtl = null; }
+  clearTimeout(liveTimer); liveTimer = null; liveSrc = ''; liveSeq++;
   const d = $(SIDES[side].other + 'Live'); d.textContent = ''; d.classList.remove('draft');
 }
 function scheduleLive(side) {
-  if (!liveOn() || liveTimer) return;
-  liveTimer = setTimeout(() => { liveTimer = null; runLive(side); }, 1200);
+  if (!liveOn() || liveTimer || liveBusy) return;
+  liveTimer = setTimeout(() => { liveTimer = null; runLive(side); }, 1500);
 }
 async function runLive(side) {
-  if (active !== side) return;
+  if (active !== side || liveBusy) return;
   const text = (base + sess).trim();
   if (!text || text === liveSrc) return;
-  liveSrc = text;
-  if (liveCtl) liveCtl.abort();
-  const ctl = liveCtl = new AbortController();
+  liveSrc = text; liveBusy = true;
+  const seq = ++liveSeq;
   const d = $(SIDES[side].other + 'Live');
   const prompt = buildPrompt(side, text).replace('Reply with ONLY', 'The speaker has NOT finished yet: translate only what is there so far and do not guess the rest.\nReply with ONLY');
+  diag('draft', '送出 #' + (++liveRuns));
   try {
-    await callClaude(prompt, t => { if (liveCtl === ctl && active === side) { d.classList.add('draft'); d.dataset.tag = side === 'hk' ? '翻訳中（下書き）' : '翻譯緊（草稿）'; d.textContent = t; } },
-      {model: store.get('jphk-live-model', 'claude-haiku-5-5'), signal: ctl.signal});
-  } catch (e) { /* drafts are best-effort */ }
-  if (liveCtl === ctl) liveCtl = null;
+    await callClaude(prompt, t => { if (seq === liveSeq && active === side) { d.classList.add('draft'); d.dataset.tag = side === 'hk' ? '翻訳中（下書き）' : '翻譯緊（草稿）'; d.textContent = t; } },
+      {model: store.get('jphk-live-model', 'claude-haiku-5-5')});
+    diag('draft', '收到 #' + liveRuns);
+  } catch (e) { diag('draft', '出錯：' + (e.message || e)); }
+  liveBusy = false;
   // more speech arrived while this draft was running: catch up
   if (active === side && (base + sess).trim() !== liveSrc) scheduleLive(side);
 }
@@ -425,7 +435,7 @@ function startRec(side) {
   r.continuous = true;
   r.maxAlternatives = 1;
   sess = ''; started = false;
-  const ok = () => { if (gen !== recGen || active !== side) return; started = true; failStarts = 0; status(side, SIDES[side].listen); };
+  const ok = () => { if (gen !== recGen || active !== side) return; if (!started) diag('mic', '開咗'); started = true; failStarts = 0; status(side, SIDES[side].listen); };
   r.onstart = r.onaudiostart = r.onspeechstart = ok;
   r.onresult = e => {
     if (gen !== recGen || active !== side) return;
@@ -433,12 +443,14 @@ function startRec(side) {
     let t = '';
     for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
     sess = t;
+    diag('mic', '聽到 ' + (base + sess).length + ' 字');
     $(side + 'Live').textContent = base + sess;
     armTimer(side);
     scheduleLive(side);
   };
   r.onerror = e => {
     if (gen !== recGen || active !== side) return;
+    diag('mic', '錯誤 ' + e.error);
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') micFail(side, '冇咪權限：去 iPhone 設定 → Safari → 咪高峰 開返，再試。');
     else if (e.error === 'audio-capture') micFail(side, '用唔到咪（可能有其他 app 或者通話用緊），再撳一次試下。');
     else if (e.error === 'network') note('語音識別要上網，請檢查網絡。');
@@ -447,6 +459,7 @@ function startRec(side) {
   r.onend = () => {
     if (gen !== recGen || active !== side) return;
     clearTimeout(watchdog);
+    diag('mic', '斷咗，重開 (' + (restarts + 1) + ')');
     // iPhone ends the session by itself every so often: keep what we have and carry on listening
     base += sess; sess = '';
     if (restarts++ >= 40) { finish(side); return; }
@@ -543,7 +556,8 @@ for (const side of ['jp','hk']) {
 }
 $('clear').onclick = () => { history = []; save(); render(); };
 $('liveMode').checked = !!store.get('jphk-live', '');
-$('liveMode').onchange = e => { store.set('jphk-live', e.target.checked ? '1' : ''); if (e.target.checked && !store.get('jphk-key', '')) note('即時字幕要先喺設定入 API key'); };
+diag('mic', '');
+$('liveMode').onchange = e => { store.set('jphk-live', e.target.checked ? '1' : ''); diag('mic', diagState.mic); if (e.target.checked && !store.get('jphk-key', '')) note('即時字幕要先喺設定入 API key'); };
 $('flat').onchange = e => { $('app').classList.toggle('flat', e.target.checked); store.set('jphk-flat', e.target.checked ? '1' : ''); };
 if (store.get('jphk-flat', '')) { $('flat').checked = true; $('app').classList.add('flat'); }
 if (!SR) note('呢個瀏覽器冇語音識別，請用 iPhone Safari 開。');
