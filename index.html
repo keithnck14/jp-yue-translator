@@ -258,13 +258,18 @@ const loadVoices = () => { voices = window.speechSynthesis ? speechSynthesis.get
 if (window.speechSynthesis) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 // iPhone: 'playback' lets speech play even with the silent switch on and after the mic was used
 const session = t => { try { if (navigator.audioSession) navigator.audioSession.type = t; } catch (e) {} };
-const SILENT = 'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+const SILENT = 'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
 let silentEl = null;
 function pickVoice(side) {
   if (!voices.length) loadVoices();
-  const want = side === 'jp' ? [/^ja/i] : [/^zh[-_]HK/i, /^yue/i, /cantonese|粵|粤/i];
-  for (const re of want) { const v = voices.find(v => re.test(v.lang) || re.test(v.name)); if (v) return v; }
-  return null;
+  // match on lang only: names like "Jacques" (French) also start with "ja"
+  const norm = l => (l || '').replace('_', '-').toLowerCase();
+  const langs = side === 'jp' ? ['ja-jp', 'ja'] : ['zh-hk', 'yue-hk', 'yue'];
+  const pool = voices.filter(v => langs.some(l => norm(v.lang) === l || norm(v.lang).startsWith(l + '-')));
+  if (side === 'hk' && !pool.length) { const v = voices.find(v => /cantonese|粵|粤/i.test(v.name)); if (v) return v; }
+  if (!pool.length) return null;
+  const nice = side === 'jp' ? /kyoko|otoya|hattori|o-ren/i : /sin-?ji|sinji|aasing|善怡/i;
+  return pool.find(v => nice.test(v.name) && v.localService) || pool.find(v => v.default) || pool.find(v => v.localService) || pool[0];
 }
 function speak(text, side) {
   if (!window.speechSynthesis || !text) return;
@@ -277,7 +282,15 @@ function speak(text, side) {
   u.volume = 1; u.rate = 1;
   u.onerror = e => { if (e.error !== 'interrupted' && e.error !== 'canceled') note('讀唔到出嚟：' + e.error); };
   // iPhone drops an utterance queued right after cancel(), so wait a moment
+  // if the chosen voice never starts, retry once with only the language set
+  let started = false; u.onstart = () => { started = true; };
   setTimeout(() => { speechSynthesis.resume(); speechSynthesis.speak(u); }, 150);
+  if (v) setTimeout(() => {
+    if (started || speechSynthesis.speaking) return;
+    speechSynthesis.cancel();
+    const u2 = new SpeechSynthesisUtterance(text); u2.lang = SIDES[side].lang; u2.volume = 1; u2.onerror = u.onerror;
+    setTimeout(() => speechSynthesis.speak(u2), 150);
+  }, 2000);
 }
 function unlockAudio() {
   session('playback');
