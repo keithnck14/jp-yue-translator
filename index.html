@@ -153,8 +153,8 @@ const $ = id => document.getElementById(id);
 const MIC = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-2.1A7 7 0 0 0 19 12z"/></svg>';
 const STOP = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
 const SIDES = {
-  jp: {other:'hk', lang:'ja-JP', listen:'聞いています…', idle:'マイクを押して話す', busy:'翻訳中…', empty:'ここに広東語の翻訳が表示されます。', play:'🔊 再生'},
-  hk: {other:'jp', lang:'zh-HK', listen:'聽緊…', idle:'撳咪講嘢', busy:'翻譯緊…', empty:'日文翻譯會喺度顯示。', play:'🔊 讀出'}
+  jp: {other:'hk', lang:'ja-JP', listen:'聞いています…', prep:'準備中…', idle:'マイクを押して話す', busy:'翻訳中…', empty:'ここに広東語の翻訳が表示されます。', play:'🔊 再生'},
+  hk: {other:'jp', lang:'zh-HK', listen:'聽緊…', prep:'準備緊…', idle:'撳咪講嘢', busy:'翻譯緊…', empty:'日文翻譯會喺度顯示。', play:'🔊 讀出'}
 };
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch(e) { return d; } },
@@ -388,7 +388,7 @@ function stopMic(side) { stopLive(side); $(side + 'Mic').innerHTML = MIC; $(side
 // throw away what was heard, without translating
 function cancelRec(side) {
   if (active !== side) return;
-  active = null; clearTimeout(timer); base = ''; sess = '';
+  active = null; recGen++; clearTimeout(timer); clearTimeout(watchdog); base = ''; sess = '';
   try { rec && rec.abort(); } catch (e) {}
   stopMic(side); $(side + 'Live').textContent = '';
   session('playback');
@@ -398,7 +398,7 @@ function finish(side) {
   if (active !== side) return;
   clearTimeout(timer);
   const text = (base + sess).trim();
-  active = null; base = ''; sess = '';
+  active = null; recGen++; clearTimeout(watchdog); base = ''; sess = '';
   try { rec && rec.stop(); } catch (e) {}
   stopMic(side); $(side + 'Live').textContent = '';
   session('playback');
@@ -409,15 +409,27 @@ function armTimer(side) {
   const ms = silenceMs();
   if (ms !== 'manual') timer = setTimeout(() => finish(side), +ms);
 }
+// one recognizer at a time; recGen makes events from an old one harmless
+let recGen = 0, started = false, failStarts = 0, watchdog = null;
+function micFail(side, msg) {
+  active = null; recGen++; clearTimeout(timer); clearTimeout(watchdog);
+  try { rec && rec.abort(); } catch (e) {}
+  stopMic(side); $(side + 'Live').textContent = '';
+  session('playback'); note(msg);
+}
 function startRec(side) {
-  rec = new SR();
-  rec.lang = SIDES[side].lang;
-  rec.interimResults = true;
-  rec.continuous = true;
-  rec.maxAlternatives = 1;
-  sess = '';
-  rec.onresult = e => {
-    if (active !== side) return;
+  const gen = ++recGen;
+  const r = rec = new SR();
+  r.lang = SIDES[side].lang;
+  r.interimResults = true;
+  r.continuous = true;
+  r.maxAlternatives = 1;
+  sess = ''; started = false;
+  const ok = () => { if (gen !== recGen || active !== side) return; started = true; failStarts = 0; status(side, SIDES[side].listen); };
+  r.onstart = r.onaudiostart = r.onspeechstart = ok;
+  r.onresult = e => {
+    if (gen !== recGen || active !== side) return;
+    ok();
     let t = '';
     for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
     sess = t;
@@ -425,29 +437,52 @@ function startRec(side) {
     armTimer(side);
     scheduleLive(side);
   };
-  rec.onerror = e => {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { active = null; clearTimeout(timer); stopMic(side); note('冇咪權限：去 iPhone 設定 → Safari → 咪高峰 開返，再試。'); }
+  r.onerror = e => {
+    if (gen !== recGen || active !== side) return;
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') micFail(side, '冇咪權限：去 iPhone 設定 → Safari → 咪高峰 開返，再試。');
+    else if (e.error === 'audio-capture') micFail(side, '用唔到咪（可能有其他 app 或者通話用緊），再撳一次試下。');
+    else if (e.error === 'network') note('語音識別要上網，請檢查網絡。');
     else if (e.error !== 'aborted' && e.error !== 'no-speech') note('語音識別出錯：' + e.error);
   };
-  rec.onend = () => {
-    if (active !== side) return;
-    // iPhone sometimes ends by itself during a pause: keep what we have and carry on listening
+  r.onend = () => {
+    if (gen !== recGen || active !== side) return;
+    clearTimeout(watchdog);
+    // iPhone ends the session by itself every so often: keep what we have and carry on listening
     base += sess; sess = '';
-    if (restarts++ < 20) { try { startRec(side); return; } catch (e) {} }
-    finish(side);
+    if (restarts++ >= 40) { finish(side); return; }
+    setTimeout(() => {
+      if (gen !== recGen || active !== side) return;
+      try { startRec(side); } catch (e) { micFail(side, '開唔到咪：' + e.message); }
+    }, 250);
   };
-  rec.start();
+  r.start();
+  // the mic sometimes never comes on: try again, then tell the user
+  clearTimeout(watchdog);
+  watchdog = setTimeout(() => {
+    if (gen !== recGen || active !== side || started) return;
+    if (++failStarts >= 3) { failStarts = 0; micFail(side, '咪冇反應，請再撳一次；仲係唔得就完全關咗 app 再開。'); return; }
+    try { r.abort(); } catch (e) {}   // onend restarts it
+  }, 3000);
 }
 function toggleMic(side) {
-  unlockAudio();
+  if (!unlocked) unlockAudio();
   if (!SR) { note('呢個瀏覽器冇語音識別，請用 iPhone Safari 開，或者打字。'); return; }
   if (active === side) { finish(side); return; }
-  if (active) { const o = active; active = null; clearTimeout(timer); try { rec.abort(); } catch (e) {} stopMic(o); $(o + 'Live').textContent = ''; }
+  if (active) { const o = active; active = null; clearTimeout(timer); stopMic(o); $(o + 'Live').textContent = ''; }
+  // stop anything that holds the audio: speech being read out, the old recognizer
   if (window.speechSynthesis) speechSynthesis.cancel();
-  active = side; base = ''; sess = ''; restarts = 0;
+  try { silentEl && silentEl.pause(); } catch (e) {}
+  const gen = ++recGen; clearTimeout(watchdog);
+  try { rec && rec.abort(); } catch (e) {}
+  active = side; base = ''; sess = ''; restarts = 0; failStarts = 0;
   session('play-and-record');
-  $(side + 'Mic').innerHTML = STOP; $(side + 'Mic').classList.add('on'); $(side + 'Cancel').hidden = false; $(side + 'Form').classList.add('rec'); status(side, SIDES[side].listen);
-  try { startRec(side); } catch (e) { active = null; stopMic(side); note('開唔到咪：' + e.message); }
+  $(side + 'Mic').innerHTML = STOP; $(side + 'Mic').classList.add('on'); $(side + 'Cancel').hidden = false; $(side + 'Form').classList.add('rec');
+  status(side, SIDES[side].prep); note('');
+  // give iPhone a moment to switch the audio over to the mic
+  setTimeout(() => {
+    if (gen !== recGen || active !== side) return;
+    try { startRec(side); } catch (e) { micFail(side, '開唔到咪：' + e.message); }
+  }, 300);
 }
 
 // --- settings ---
