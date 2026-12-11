@@ -118,7 +118,7 @@ dialog textarea{width:100%;font:inherit;font-size:16px;min-height:84px;border:1p
 
 <dialog id="dlg">
   <form method="dialog" id="setForm">
-    <h2>設定</h2>
+    <h2>設定 <small style="display:inline;font-size:12px;color:#888">版本 v19</small></h2>
     <label for="key">Anthropic API key</label>
     <input id="key" type="password" placeholder="sk-ant-..." autocomplete="off">
     <small>只會存喺呢部手機嘅瀏覽器入面，直接傳去 Anthropic。喺 platform.claude.com 開 key。</small>
@@ -200,14 +200,14 @@ function render() {
       if (mine) {
         t.textContent = m.src; o.textContent = m.out ? '→ ' : '';
         // on the Cantonese side, Japanese gets kana readings and an English check
-        if (m.out) o.append(side === 'hk' ? jaNode(m.out, m.ruby) : m.out);
+        if (m.out) o.append(side === 'hk' ? jaNode(m.out, m.rb) : m.out);
         if (m.done) o.append(' ', editBtn(side, () => openEdit(d, m, 'src', side)));
         if (side === 'hk' && m.done && m.en) { const e = document.createElement('div'); e.className = 'en'; e.textContent = 'EN: ' + m.en; extra.push(e); }
       }
       else {
         t.textContent = m.out || '…'; if (!m.done) t.classList.add('pend');
         o.textContent = '';
-        o.append(side === 'hk' ? jaNode(m.src, m.ruby) : m.src);
+        o.append(side === 'hk' ? jaNode(m.src, m.rb) : m.src);
         if (m.done && m.out) {
           const b = document.createElement('button'); b.className = 'spk'; b.type = 'button';
           b.textContent = SIDES[side].play; b.onclick = () => speak(m.out, side);
@@ -220,40 +220,43 @@ function render() {
   }
 }
 // --- kana readings over kanji, and an English check of the Japanese ---
-// readings come back marked as [漢字|かんじ]; only used if the plain text still matches
-const RUBY_RE = /\[([^\[\]|]+)\|([^\[\]|]+)\]/g;
-const plainOf = r => r.replace(RUBY_RE, '$1');
-const same = (a, b) => a.replace(/\s/g, '') === b.replace(/\s/g, '');
-function jaNode(text, ruby) {
+// Claude returns [word, reading] pairs; we place them on the original text ourselves,
+// so the Japanese is never changed and small differences in Claude's copy don't matter
+const KANJI = /[㐀-鿿豈-﫿々〆ヶ]/;
+function jaNode(text, rb) {
   const span = document.createElement('span'); span.className = 'ja'; span.lang = 'ja';
-  if (!ruby || !same(plainOf(ruby), text)) { span.textContent = text; return span; }
-  let last = 0;
-  for (const mm of ruby.matchAll(RUBY_RE)) {
-    span.append(ruby.slice(last, mm.index));
-    const r = document.createElement('ruby'); const rt = document.createElement('rt');
-    r.append(mm[1]); rt.textContent = mm[2]; r.append(rt); span.append(r);
-    last = mm.index + mm[0].length;
+  if (!Array.isArray(rb) || !rb.length) { span.textContent = text; return span; }
+  let pos = 0;
+  for (const pair of rb) {
+    if (!Array.isArray(pair)) continue;
+    const [w, r] = pair;
+    if (typeof w !== 'string' || typeof r !== 'string' || !w || !r || !KANJI.test(w) || w === r) continue;
+    const i = text.indexOf(w, pos);
+    if (i < 0) continue;
+    span.append(text.slice(pos, i));
+    const ru = document.createElement('ruby'); const rt = document.createElement('rt');
+    ru.append(w); rt.textContent = r; ru.append(rt); span.append(ru);
+    pos = i + w.length;
   }
-  span.append(ruby.slice(last));
+  span.append(text.slice(pos));
   return span;
 }
 async function enrich(m) {
   if (store.get('jphk-extras', '1') !== '1') return;
   const ja = m.from === 'hk' ? m.out : m.src;
   const wantEn = m.from === 'hk';
-  const kanji = /[一-鿿]/.test(ja);
-  if (!ja || (!kanji && !wantEn)) return;
-  const prompt = `Japanese text:\n${ja}\n\nTasks:\n1. "ruby": copy the Japanese text exactly, character for character, but write every word that contains kanji as [word|reading] with the reading in hiragana, e.g. [東京|とうきょう]に[行|い]きます. Change nothing else.` +
+  if (!ja || (!KANJI.test(ja) && !wantEn)) return;
+  const prompt = `Japanese text:\n${ja}\n\nTasks:\n1. "readings": list every word in the text that contains kanji, in the order they appear, as [word exactly as written in the text, reading in hiragana]. Include okurigana in the word if it is attached, e.g. [["東京","とうきょう"],["行きます","いきます"]].` +
     (wantEn ? `\n2. "en": translate the Japanese text into natural English, faithfully and literally enough that someone can check whether the Japanese says what was meant.` : '') +
-    `\nReply with only a JSON object: {"ruby": "..."${wantEn ? ', "en": "..."' : ''}}`;
+    `\nReply with only a JSON object: {"readings": [...]${wantEn ? ', "en": "..."' : ''}}`;
   try {
     const raw = await callClaude(prompt, () => {}, {model: store.get('jphk-live-model', 'claude-haiku-5-5')});
     const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
     if ((m.from === 'hk' ? m.out : m.src) !== ja) return;   // changed while we waited
-    if (typeof j.ruby === 'string' && same(plainOf(j.ruby), ja)) m.ruby = j.ruby;
+    if (Array.isArray(j.readings)) m.rb = j.readings;
     if (wantEn && typeof j.en === 'string') m.en = j.en.trim();
     save(); render();
-  } catch (e) { /* extras are best-effort */ }
+  } catch (e) { note('五十音／英文出唔到：' + (e.message || e)); }
 }
 // --- fix a line that came out wrong ---
 function editBtn(side, fn) {
@@ -274,13 +277,13 @@ function openEdit(box, m, field, side) {
   ok.onclick = () => {
     const v = ta.value.trim(); if (!v) return;
     if (field === 'src') retranslate(m, v);
-    else { m.out = v; m.ruby = ''; m.en = ''; save(); render(); enrich(m); }
+    else { m.out = v; m.rb = null; m.en = ''; save(); render(); enrich(m); }
   };
 }
 async function retranslate(m, src) {
   if (translating) { note('翻譯緊，等一陣再改'); return; }
   translating = true;
-  m.src = src; m.out = ''; m.ruby = ''; m.en = ''; m.done = false; render();
+  m.src = src; m.out = ''; m.rb = null; m.en = ''; m.done = false; render();
   try {
     m.out = await callClaude(buildPrompt(m.from, src), t => { m.out = t; render(); });
     m.done = true; save(); render();
