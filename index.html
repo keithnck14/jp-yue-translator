@@ -107,6 +107,12 @@ dialog small{display:block;color:#555;margin-bottom:12px}
       <option value="5000">5 秒</option>
       <option value="manual">唔自動，講完自己撳掣</option>
     </select>
+    <label>試聲（聽唔到就檢查左邊靜音掣同音量）</label>
+    <div style="display:flex;gap:8px;margin:6px 0 6px">
+      <button type="button" id="testJp" style="background:#eee;color:#111">🔊 日文</button>
+      <button type="button" id="testHk" style="background:#eee;color:#111">🔊 廣東話</button>
+    </div>
+    <small id="voiceInfo"></small>
     <button value="save">儲存</button>
   </form>
 </dialog>
@@ -250,24 +256,39 @@ async function translate(from, text) {
 let voices = [];
 const loadVoices = () => { voices = window.speechSynthesis ? speechSynthesis.getVoices() : []; };
 if (window.speechSynthesis) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+// iPhone: 'playback' lets speech play even with the silent switch on and after the mic was used
+const session = t => { try { if (navigator.audioSession) navigator.audioSession.type = t; } catch (e) {} };
+const SILENT = 'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+let silentEl = null;
 function pickVoice(side) {
+  if (!voices.length) loadVoices();
   const want = side === 'jp' ? [/^ja/i] : [/^zh[-_]HK/i, /^yue/i, /cantonese|粵|粤/i];
   for (const re of want) { const v = voices.find(v => re.test(v.lang) || re.test(v.name)); if (v) return v; }
   return null;
 }
 function speak(text, side) {
   if (!window.speechSynthesis || !text) return;
+  session('playback');
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   const v = pickVoice(side);
   u.lang = v ? v.lang : SIDES[side].lang;
   if (v) u.voice = v;
-  speechSynthesis.speak(u);
+  u.volume = 1; u.rate = 1;
+  u.onerror = e => { if (e.error !== 'interrupted' && e.error !== 'canceled') note('讀唔到出嚟：' + e.error); };
+  // iPhone drops an utterance queued right after cancel(), so wait a moment
+  setTimeout(() => { speechSynthesis.resume(); speechSynthesis.speak(u); }, 150);
 }
 function unlockAudio() {
+  session('playback');
+  try { if (!silentEl) { silentEl = new Audio(SILENT); silentEl.setAttribute('playsinline', ''); } silentEl.play().catch(() => {}); } catch (e) {}
   if (unlocked || !window.speechSynthesis) return;
   unlocked = true;
-  const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u);
+  const u = new SpeechSynthesisUtterance('。'); u.volume = 0.01; speechSynthesis.speak(u);
+}
+function voiceInfo() {
+  const j = pickVoice('jp'), h = pickVoice('hk');
+  return '日文聲音：' + (j ? j.name : '搵唔到') + '　粵語聲音：' + (h ? h.name : '搵唔到（去 iPhone 設定 → 輔助使用 → 朗讀內容 → 聲音 → 中文 → 下載粵語（香港））');
 }
 
 // --- speech in ---
@@ -282,6 +303,7 @@ function finish(side) {
   active = null; base = ''; sess = '';
   try { rec && rec.stop(); } catch (e) {}
   stopMic(side); $(side + 'Live').textContent = '';
+  session('playback');
   if (text) translate(side, text);
 }
 function armTimer(side) {
@@ -324,6 +346,7 @@ function toggleMic(side) {
   if (active) { const o = active; active = null; clearTimeout(timer); try { rec.abort(); } catch (e) {} stopMic(o); $(o + 'Live').textContent = ''; }
   if (window.speechSynthesis) speechSynthesis.cancel();
   active = side; base = ''; sess = ''; restarts = 0;
+  session('play-and-record');
   $(side + 'Mic').innerHTML = STOP; $(side + 'Mic').classList.add('on'); status(side, SIDES[side].listen);
   try { startRec(side); } catch (e) { active = null; stopMic(side); note('開唔到咪：' + e.message); }
 }
@@ -333,6 +356,7 @@ function openSettings() {
   $('key').value = store.get('jphk-key', '');
   $('model').value = store.get('jphk-model', 'claude-opus-5-5');
   $('silence').value = silenceMs();
+  $('voiceInfo').textContent = voiceInfo();
   if ($('dlg').showModal && !$('dlg').open) $('dlg').showModal();
 }
 $('setForm').onsubmit = () => {
@@ -343,6 +367,8 @@ $('setForm').onsubmit = () => {
   note(store.get('jphk-key', '') ? '設定已儲存，可以開始講。' : '未有 API key，翻譯唔到。');
 };
 $('setBtn').onclick = openSettings;
+$('testJp').onclick = () => { unlockAudio(); speak('こんにちは。翻訳アプリのテストです。', 'jp'); $('voiceInfo').textContent = voiceInfo(); };
+$('testHk').onclick = () => { unlockAudio(); speak('你好，呢個係翻譯App嘅試聲。', 'hk'); $('voiceInfo').textContent = voiceInfo(); };
 
 for (const side of ['jp','hk']) {
   $(side + 'Mic').innerHTML = MIC; status(side);
