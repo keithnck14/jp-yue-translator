@@ -53,6 +53,8 @@ dialog h2{margin:0 0 8px;font-size:20px}
 dialog input,dialog select{width:100%;font:inherit;font-size:16px;height:46px;border:1px solid #bbb;border-radius:10px;padding:0 10px;margin:6px 0 12px;background:#fff;color:#111}
 dialog button{background:#1d2b6b;color:#fff;width:100%}
 dialog small{display:block;color:#555;margin-bottom:12px}
+.seam select{font:inherit;font-size:14px;height:38px;border-radius:19px;border:1px solid currentColor;background:transparent;color:inherit;padding:0 10px}
+dialog textarea{width:100%;font:inherit;font-size:16px;min-height:84px;border:1px solid #bbb;border-radius:10px;padding:8px 10px;margin:6px 0 4px;background:#fff;color:#111}
 </style>
 </head>
 <body>
@@ -72,6 +74,15 @@ dialog small{display:block;color:#555;margin-bottom:12px}
     <label><input type="checkbox" id="speak" checked> 自動讀出</label>
     <label><input type="checkbox" id="flat"> 唔反轉上半</label>
     <button type="button" id="clear">清除</button>
+    <select id="topic" aria-label="翻譯主題">
+      <option value="general">主題：一般</option>
+      <option value="shopping">🛍 購物／代購</option>
+      <option value="food">🍜 餐廳／食物</option>
+      <option value="business">💼 商務／供應商</option>
+      <option value="travel">🚃 交通／酒店</option>
+      <option value="medical">🏥 醫療／藥房</option>
+      <option value="casual">💬 朋友傾偈</option>
+    </select>
     <button type="button" id="setBtn">設定</button>
     <div class="note" id="note">撳咪講，講完停 3 秒或者再撳一下咪就會翻譯（設定入面可以改）。</div>
   </div>
@@ -113,6 +124,9 @@ dialog small{display:block;color:#555;margin-bottom:12px}
       <button type="button" id="testHk" style="background:#eee;color:#111">🔊 廣東話</button>
     </div>
     <small id="voiceInfo"></small>
+    <label for="ctxNote">補充資料（可以唔填）</label>
+    <textarea id="ctxNote" placeholder="例如：我係做日本代購嘅，常見品牌 / 產品名 / 店名 / 人名…"></textarea>
+    <small>寫低嘅嘢每次翻譯都會參考，令名稱同用字更準。</small>
     <button value="save">儲存</button>
   </form>
 </dialog>
@@ -176,16 +190,27 @@ function render() {
 const status = (side, txt) => { $(side + 'Status').textContent = txt || SIDES[side].idle; };
 const note = txt => { $('note').textContent = txt; };
 
+const TOPICS = {
+  general: '',
+  shopping: 'Shopping and proxy buying (代購) in Japan: products, brands, sizes, colours, stock, prices, tax-free, discounts, payment, shipping and receipts. Use the usual shop terms on both sides (e.g. 在庫, 免税, 取り置き, 送料; 有冇貨, 退稅, 留貨, 運費).',
+  food: 'Restaurant and food: ordering, menu items, ingredients, allergies, portions, recommendations, the bill. Keep dish names recognisable (give the Japanese dish name when translating into Cantonese if it helps).',
+  business: 'Business talk with a supplier or partner: orders, quantities, wholesale prices, invoices, delivery dates, contracts. Use polite business Japanese (丁寧語/謙譲語) and clear Cantonese.',
+  travel: 'Travel: trains, taxis, directions, hotels, check-in, luggage, tickets and times.',
+  medical: 'Medical or pharmacy: symptoms, medicine names, dosage, allergies. Be exact and do not soften or add anything.',
+  casual: 'Casual chat between friends: use casual Japanese (タメ口) and relaxed Cantonese.'
+};
 function buildPrompt(from, text) {
   const ctx = history.filter(m => m.done && m.out).slice(-6)
     .map(m => (m.from === 'jp' ? 'JA' : 'YUE') + ': ' + m.src + ' => ' + m.out).join('\n');
   const task = from === 'jp'
     ? 'Translate the Japanese below into natural spoken Hong Kong Cantonese, written in Traditional Chinese characters with colloquial Cantonese words (係、唔、咗、嘅、喺、佢、乜嘢 etc.), not Standard Written Chinese and not Mandarin.'
     : 'Translate the Hong Kong Cantonese below into natural, polite spoken Japanese (です/ます form unless the speaker is clearly casual).';
+  const topic = TOPICS[$('topic').value] || '';
+  const extra = store.get('jphk-note', '').trim();
   return `You are a live interpreter between a Japanese speaker and a Hong Kong Cantonese speaker talking face to face.
 ${task}
 The text came from phone speech recognition, so it may have wrong homophones, missing punctuation, or Mandarin-style characters; infer what the speaker meant. Keep names, numbers, prices and places exact.
-${ctx ? 'Recent conversation for context:\n' + ctx + '\n' : ''}
+${topic ? 'Setting: ' + topic + '\n' : ''}${extra ? 'Background notes from the user (names, products, terms to use):\n' + extra + '\n' : ''}${ctx ? 'Recent conversation for context:\n' + ctx + '\n' : ''}
 Reply with ONLY the translation, no quotes, notes or romanization.
 
 Text: ${text}`;
@@ -258,7 +283,10 @@ const loadVoices = () => { voices = window.speechSynthesis ? speechSynthesis.get
 if (window.speechSynthesis) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 // iPhone: 'playback' lets speech play even with the silent switch on and after the mic was used
 const session = t => { try { if (navigator.audioSession) navigator.audioSession.type = t; } catch (e) {} };
-const SILENT = 'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+const SILENT = (() => { const n = 800, b = new Uint8Array(44 + n), d = new DataView(b.buffer), w = (o, t) => [...t].forEach((c, i) => b[o + i] = c.charCodeAt(0));
+  w(0, 'RIFF'); d.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true);
+  d.setUint32(24, 8000, true); d.setUint32(28, 8000, true); d.setUint16(32, 1, true); d.setUint16(34, 8, true); w(36, 'data'); d.setUint32(40, n, true); b.fill(128, 44);
+  return URL.createObjectURL(new Blob([b], {type: 'audio/wav'})); })();
 let silentEl = null;
 function pickVoice(side) {
   if (!voices.length) loadVoices();
@@ -370,16 +398,20 @@ function openSettings() {
   $('model').value = store.get('jphk-model', 'claude-opus-5-5');
   $('silence').value = silenceMs();
   $('voiceInfo').textContent = voiceInfo();
+  $('ctxNote').value = store.get('jphk-note', '');
   if ($('dlg').showModal && !$('dlg').open) $('dlg').showModal();
 }
 $('setForm').onsubmit = () => {
   store.set('jphk-key', $('key').value.trim());
   store.set('jphk-model', $('model').value);
   store.set('jphk-silence', $('silence').value);
+  store.set('jphk-note', $('ctxNote').value);
   idbSet('jphk-key', $('key').value.trim());
   note(store.get('jphk-key', '') ? '設定已儲存，可以開始講。' : '未有 API key，翻譯唔到。');
 };
 $('setBtn').onclick = openSettings;
+$('topic').value = store.get('jphk-topic', 'general');
+$('topic').onchange = e => store.set('jphk-topic', e.target.value);
 $('testJp').onclick = () => { unlockAudio(); speak('こんにちは。翻訳アプリのテストです。', 'jp'); $('voiceInfo').textContent = voiceInfo(); };
 $('testHk').onclick = () => { unlockAudio(); speak('你好，呢個係翻譯App嘅試聲。', 'hk'); $('voiceInfo').textContent = voiceInfo(); };
 
