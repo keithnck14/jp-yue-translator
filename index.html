@@ -73,7 +73,7 @@ dialog small{display:block;color:#555;margin-bottom:12px}
     <label><input type="checkbox" id="flat"> 唔反轉上半</label>
     <button type="button" id="clear">清除</button>
     <button type="button" id="setBtn">設定</button>
-    <div class="note" id="note">撳咪講，講完停一停就會自動翻譯同讀出。</div>
+    <div class="note" id="note">撳咪講，講完停 3 秒或者再撳一下咪就會翻譯（設定入面可以改）。</div>
   </div>
 
   <section class="half hk">
@@ -100,6 +100,13 @@ dialog small{display:block;color:#555;margin-bottom:12px}
       <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
       <option value="claude-haiku-5-5">Claude Haiku 5.5（最快最平）</option>
     </select>
+    <label for="silence">停頓幾耐先開始翻譯</label>
+    <select id="silence">
+      <option value="1500">1.5 秒</option>
+      <option value="3000">3 秒（建議）</option>
+      <option value="5000">5 秒</option>
+      <option value="manual">唔自動，講完自己撳掣</option>
+    </select>
     <button value="save">儲存</button>
   </form>
 </dialog>
@@ -119,7 +126,7 @@ const store = {
 };
 let history = [];
 try { history = JSON.parse(store.get('jphk-log', '[]')); } catch(e) {}
-let active = null, rec = null, finalText = '', translating = false, unlocked = false;
+let active = null, rec = null, translating = false, unlocked = false;
 const save = () => store.set('jphk-log', JSON.stringify(history.slice(-60)));
 
 function render() {
@@ -253,52 +260,73 @@ function unlockAudio() {
 
 // --- speech in ---
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let base = '', sess = '', timer = null, restarts = 0;
+const silenceMs = () => store.get('jphk-silence', '3000');
 function stopMic(side) { $(side + 'Mic').innerHTML = MIC; $(side + 'Mic').classList.remove('on'); status(side); }
-function toggleMic(side) {
-  unlockAudio();
-  if (!SR) { note('呢個瀏覽器冇語音識別，請用 iPhone Safari 開，或者打字。'); return; }
-  if (active === side) { rec && rec.stop(); return; }
-  if (active) { rec && rec.abort(); }
-  if (window.speechSynthesis) speechSynthesis.cancel();
+function finish(side) {
+  if (active !== side) return;
+  clearTimeout(timer);
+  const text = (base + sess).trim();
+  active = null; base = ''; sess = '';
+  try { rec && rec.stop(); } catch (e) {}
+  stopMic(side); $(side + 'Live').textContent = '';
+  if (text) translate(side, text);
+}
+function armTimer(side) {
+  clearTimeout(timer);
+  const ms = silenceMs();
+  if (ms !== 'manual') timer = setTimeout(() => finish(side), +ms);
+}
+function startRec(side) {
   rec = new SR();
   rec.lang = SIDES[side].lang;
   rec.interimResults = true;
-  rec.continuous = false;
+  rec.continuous = true;
   rec.maxAlternatives = 1;
-  active = side; finalText = '';
-  $(side + 'Mic').innerHTML = STOP; $(side + 'Mic').classList.add('on'); status(side, SIDES[side].listen);
-  let interim = '';
+  sess = '';
   rec.onresult = e => {
-    interim = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const r = e.results[i];
-      if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
-    }
-    $(side + 'Live').textContent = finalText + interim;
+    if (active !== side) return;
+    let t = '';
+    for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+    sess = t;
+    $(side + 'Live').textContent = base + sess;
+    armTimer(side);
   };
   rec.onerror = e => {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') note('冇咪權限：去 iPhone 設定 → Safari → 咪高峰 開返，再試。');
-    else if (e.error === 'no-speech') note('聽唔到聲，再撳一次試吓。');
-    else if (e.error !== 'aborted') note('語音識別出錯：' + e.error);
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { active = null; clearTimeout(timer); stopMic(side); note('冇咪權限：去 iPhone 設定 → Safari → 咪高峰 開返，再試。'); }
+    else if (e.error !== 'aborted' && e.error !== 'no-speech') note('語音識別出錯：' + e.error);
   };
   rec.onend = () => {
-    const text = (finalText || interim).trim();
-    if (active === side) active = null;
-    stopMic(side); $(side + 'Live').textContent = '';
-    if (text) translate(side, text);
+    if (active !== side) return;
+    // iPhone sometimes ends by itself during a pause: keep what we have and carry on listening
+    base += sess; sess = '';
+    if (restarts++ < 20) { try { startRec(side); return; } catch (e) {} }
+    finish(side);
   };
-  try { rec.start(); } catch (e) { active = null; stopMic(side); note('開唔到咪：' + e.message); }
+  rec.start();
+}
+function toggleMic(side) {
+  unlockAudio();
+  if (!SR) { note('呢個瀏覽器冇語音識別，請用 iPhone Safari 開，或者打字。'); return; }
+  if (active === side) { finish(side); return; }
+  if (active) { const o = active; active = null; clearTimeout(timer); try { rec.abort(); } catch (e) {} stopMic(o); $(o + 'Live').textContent = ''; }
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  active = side; base = ''; sess = ''; restarts = 0;
+  $(side + 'Mic').innerHTML = STOP; $(side + 'Mic').classList.add('on'); status(side, SIDES[side].listen);
+  try { startRec(side); } catch (e) { active = null; stopMic(side); note('開唔到咪：' + e.message); }
 }
 
 // --- settings ---
 function openSettings() {
   $('key').value = store.get('jphk-key', '');
   $('model').value = store.get('jphk-model', 'claude-opus-5-5');
+  $('silence').value = silenceMs();
   if ($('dlg').showModal && !$('dlg').open) $('dlg').showModal();
 }
 $('setForm').onsubmit = () => {
   store.set('jphk-key', $('key').value.trim());
   store.set('jphk-model', $('model').value);
+  store.set('jphk-silence', $('silence').value);
   note(store.get('jphk-key', '') ? '設定已儲存，可以開始講。' : '未有 API key，翻譯唔到。');
 };
 $('setBtn').onclick = openSettings;
